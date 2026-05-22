@@ -12,8 +12,8 @@ export const NOISE_MOVEMENT = getParam(
   'string',
   'Noise dot movement type (randomDirection, randomWalk, randomTeleport)',
 ) as NoiseMovement;
-export const KEY_LEFT = getParam('key_left', 'arrowleft', 'string', 'Key for leftward response');
-export const KEY_RIGHT = getParam('key_right', 'arrowright', 'string', 'Key for rightward response');
+export const KEY_LEFT = getParam('key_left', 'd', 'string', 'Key for leftward response');
+export const KEY_RIGHT = getParam('key_right', 'f', 'string', 'Key for rightward response');
 
 const KEY_LABELS: Record<string, string> = {
   arrowleft: '<', arrowright: '>', arrowup: '^', arrowdown: 'v',
@@ -108,15 +108,15 @@ const PracticeSlide = ({ direction }: { direction: 'left' | 'right' }) => {
 };
 
 const ConfidenceIntroSlide = () => {
-  const [confidence, setConfidence] = useState(50);
+  const [confidence, setConfidence] = useState<number | null>(null);
 
   return (
     <div className='flex flex-col items-center gap-10 w-full max-w-2xl'>
       <p className='max-w-lg leading-relaxed'>
         After each trial, you will rate how confident you are that you chose the correct direction
         on a scale of 0-100. 100% means you are sure you got it right, 0% means you are sure you
-        got it wrong, and 50% means you are guessing. You will have a maximum of 5 seconds to submit
-        your rating.
+        got it wrong, and 50% means you are guessing. Click on the scale to place your initial
+        rating, you can then adjust it by dragging.
       </p>
       <div className='w-full flex flex-col items-center'>
         <PickingBar
@@ -137,12 +137,12 @@ const ConfidencePracticeSlide = ({
   acceptRange: [number, number];
 }) => {
   const { unlock } = useTutorialSlide({ locked: true });
-  const [confidence, setConfidence] = useState(50);
+  const [confidence, setConfidence] = useState<number | null>(null);
   const [unlocked, setUnlocked] = useState(false);
   const [touched, setTouched] = useState(false);
   const [dragging, setDragging] = useState(false);
 
-  const inRange = confidence >= acceptRange[0] && confidence <= acceptRange[1];
+  const inRange = confidence !== null && confidence >= acceptRange[0] && confidence <= acceptRange[1];
 
   useEffect(() => {
     if (touched && !dragging && inRange && !unlocked) {
@@ -214,12 +214,11 @@ const rdkSlides: ReactNode[] = [
 
   <div className='flex flex-col items-center gap-6'>
     <p className='max-w-md leading-relaxed'>
-      Your job is to decide whether the majority of the dots is moving left or right.
+      Your job is to decide whether the dots are moving more left or more right.
     </p>
     <p className='max-w-md leading-relaxed'>
       Press <KeyBadge>{keyLabel(KEY_LEFT)}</KeyBadge> if the dots move left,{' '}
-      <KeyBadge>{keyLabel(KEY_RIGHT)}</KeyBadge> if the dots move right. You will have a maximum of 5
-      seconds to respond.
+      <KeyBadge>{keyLabel(KEY_RIGHT)}</KeyBadge> if the dots move right.
     </p>
   </div>,
 
@@ -240,17 +239,47 @@ const confidenceSlides: ReactNode[] = [
 ];
 
 const ConditionSlide = () => (
-  <div className='flex flex-col items-center gap-6'>
-    <div className='max-w-lg flex flex-col gap-5 leading-relaxed'>
+  <div className='flex flex-col items-center'>
+    <div className='max-w-xl flex flex-col gap-4 leading-relaxed text-left'>
       <p>
-        During the experiment, we will sometimes give you additional instructions on how to act
-        during the moving dot trials. Please try to follow them as closely as you can.
+        During the experiment, you will complete four blocks of trials with short breaks between
+        blocks. Before each block, you'll receive instructions on how to respond for that entire
+        block. You will be asked to prioritize either <span className='font-bold'>speed</span> or{' '}
+        <span className='font-bold'>accuracy</span> in your dot motion direction decisions.
       </p>
-      <p>After each decision, you will rate your confidence in your answer.</p>
+      <p>
+        <span className='font-bold'>Speed blocks:</span> Respond as quickly as possible while still
+        trying to judge the dot motion direction accurately. You have 1.5 seconds to respond.
+        You'll receive feedback if you respond too slowly.
+      </p>
+      <p>
+        <span className='font-bold'>Accuracy blocks:</span> Prioritize making the correct decision
+        about dot motion direction. You'll receive feedback only when your response is incorrect.
+      </p>
+      <p>
+        After each dot motion response, you will rate your confidence in your decision. In all
+        trials, please think carefully when providing your confidence rating.
+      </p>
+    </div>
+  </div>
+);
+
+const SetupSlide = () => (
+  <div className='flex flex-col items-center'>
+    <div className='max-w-xl flex flex-col gap-4 leading-relaxed text-left'>
+      <p>Before each trial begins, please ensure you are positioned comfortably to:</p>
+      <ul className='list-disc pl-6 flex flex-col gap-2'>
+        <li>
+          Use the <KeyBadge>{keyLabel(KEY_LEFT)}</KeyBadge> and{' '}
+          <KeyBadge>{keyLabel(KEY_RIGHT)}</KeyBadge> keys with your left hand to make your decision
+        </li>
+        <li>Use your cursor/mouse with your right hand to rate your confidence</li>
+      </ul>
+      <p>We recommend using an external mouse if available for the best user experience.</p>
     </div>
   </div>
 );
 
 export function getTutorialSlides(): ReactNode[] {
-  return [...rdkSlides, ...confidenceSlides, <ConditionSlide />, <StartSlide />];
+  return [...rdkSlides, ...confidenceSlides, <ConditionSlide />, <SetupSlide />, <StartSlide />];
 }

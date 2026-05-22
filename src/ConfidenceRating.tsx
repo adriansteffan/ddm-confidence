@@ -41,7 +41,7 @@ export const PickingBar = ({
   onDragEnd,
   layoutId = 'confidence-bar',
 }: {
-  confidence: number;
+  confidence: number | null;
   onConfidenceChange: (value: number) => void;
   onDragStart?: () => void;
   onDragEnd?: () => void;
@@ -94,7 +94,9 @@ export const PickingBar = ({
         transition={{ duration: 0.5, ease: 'easeInOut' }}
       >
         <div className='flex items-baseline justify-center'>
-          <span className='text-8xl font-black tabular-nums text-white'>{confidence}</span>
+          <span className='text-8xl font-black tabular-nums text-white'>
+            {confidence ?? ' '}
+          </span>
           <span className='text-4xl font-bold text-gray-400 ml-2'>%</span>
         </div>
       </motion.div>
@@ -117,20 +119,24 @@ export const PickingBar = ({
         }}
         transition={{ duration: 0.5, ease: 'easeInOut' }}
       >
-        <motion.div
-          className='absolute top-0 h-full z-10 pointer-events-none'
-          style={{
-            left: `${confidence}%`,
-            transform: 'translateX(-50%)',
-            width: 4,
-            backgroundColor: '#ffffff',
-            boxShadow: '0 0 10px rgba(255,255,255,0.5)',
-          }}
-        />
-        <div
-          className='absolute top-1/2 w-6 h-10 bg-white border-2 border-black z-20 cursor-pointer'
-          style={{ left: `${confidence}%`, transform: 'translate(-50%, -50%)' }}
-        />
+        {confidence !== null && (
+          <>
+            <motion.div
+              className='absolute top-0 h-full z-10 pointer-events-none'
+              style={{
+                left: `${confidence}%`,
+                transform: 'translateX(-50%)',
+                width: 4,
+                backgroundColor: '#ffffff',
+                boxShadow: '0 0 10px rgba(255,255,255,0.5)',
+              }}
+            />
+            <div
+              className='absolute top-1/2 w-6 h-10 bg-white border-2 border-black z-20 cursor-pointer'
+              style={{ left: `${confidence}%`, transform: 'translate(-50%, -50%)' }}
+            />
+          </>
+        )}
       </motion.div>
 
       <motion.div layout className='w-full' transition={{ duration: 0.5, ease: 'easeInOut' }}>
@@ -176,6 +182,7 @@ export interface ConfidenceRatingProps extends BaseComponentProps {
   timeout?: number;
   timeoutMessage?: string;
   timeoutDuration?: number;
+  /** Initial slider position. If undefined, no thumb is shown until the participant clicks. */
   defaultConfidence?: number;
   /** Message shown after confidence submission, before advancing (e.g., "Incorrect") */
   postMessage?: { content: string; duration: number };
@@ -186,10 +193,10 @@ export const ConfidenceRating = ({
   timeout = 5000,
   timeoutMessage = 'Too slow. Please respond faster.',
   timeoutDuration = 1000,
-  defaultConfidence = 50,
+  defaultConfidence,
   postMessage,
 }: ConfidenceRatingProps) => {
-  const [confidence, setConfidence] = useState(defaultConfidence);
+  const [confidence, setConfidence] = useState<number | null>(defaultConfidence ?? null);
   const [phase, setPhase] = useState<'picking' | 'postMessage' | 'timeout'>('picking');
 
   const pickingStartRef = useRef(performance.now());
@@ -206,7 +213,7 @@ export const ConfidenceRating = ({
   );
 
   const handleSubmit = useCallback(() => {
-    if (phase !== 'picking') return;
+    if (phase !== 'picking' || confidence === null) return;
     pickingRTRef.current = performance.now() - pickingStartRef.current;
     if (postMessage) {
       setPhase('postMessage');
@@ -232,18 +239,19 @@ export const ConfidenceRating = ({
       if (postMessage) {
         setPhase('postMessage');
       } else {
-        finish({ userConfidence: null, pickingRT: null, timedOut: true });
+        // Preserve the last-picked value (null if they never clicked); pickingRT null since they never submitted.
+        finish({ userConfidence: confidence, pickingRT: null, timedOut: true });
       }
     }, timeoutDuration);
     return () => clearTimeout(timer);
-  }, [phase, timeoutDuration, postMessage, finish]);
+  }, [phase, timeoutDuration, postMessage, finish, confidence]);
 
   useEffect(() => {
     if (phase !== 'postMessage' || !postMessage) return;
     const timedOut = pickingRTRef.current === 0;
     const timer = setTimeout(() => {
       finish({
-        userConfidence: timedOut ? null : confidence,
+        userConfidence: confidence,
         pickingRT: timedOut ? null : pickingRTRef.current,
         timedOut,
       });
@@ -271,7 +279,12 @@ export const ConfidenceRating = ({
         <PickingBar confidence={confidence} onConfidenceChange={setConfidence} />
         <button
           onClick={handleSubmit}
-          className='mt-10 px-12 py-3 bg-white text-black text-xl border-4 border-black rounded-2xl font-bold uppercase tracking-wider cursor-pointer shadow-[4px_4px_0px_#000] hover:translate-x-1 hover:translate-y-1 hover:shadow-none active:translate-x-1 active:translate-y-1 active:shadow-none transition-all duration-100'
+          disabled={confidence === null}
+          className={`mt-10 px-12 py-3 bg-white text-black text-xl border-4 border-black rounded-2xl font-bold uppercase tracking-wider shadow-[4px_4px_0px_#000] transition-all duration-100 ${
+            confidence === null
+              ? 'opacity-40 cursor-not-allowed'
+              : 'cursor-pointer hover:translate-x-1 hover:translate-y-1 hover:shadow-none active:translate-x-1 active:translate-y-1 active:shadow-none'
+          }`}
         >
           SUBMIT
         </button>

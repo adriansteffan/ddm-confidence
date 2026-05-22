@@ -16,17 +16,19 @@ import {
 registerArrayExtensions();
 import { ConfidenceRating } from './ConfidenceRating';
 import { getTutorialSlides, NDOTS, DOTSPEED, DOTLIFETIME, NOISE_MOVEMENT, KEY_LEFT, KEY_RIGHT, keyLabel } from './tutorial';
+import { setBlockBanner } from './BlockBanner';
 
 const config: ExperimentConfig = { showProgressBar: false, theme: 'dark' as const };
 
 const COHERENCES = getParam('coherences', [0.1, 0.2, 0.4], 'json', 'Coherence levels (must be exactly 3 values for now)') as number[];
-const RDK_TIMEOUT = getParam('rdkTimeout', 5000, 'number', 'Max RDK response time (ms)');
+const MAIN_RDK_DURATION = 0;
+const PRACTICE_RDK_TIMEOUT = getParam('practiceRdkTimeout', 5000, 'number', 'Max RDK response time in practice block 1 (ms)');
 const CONFIDENCE_TIMEOUT = getParam('confTimeout', 5000, 'number', 'Max confidence rating time (ms)');
+const SPEED_RT_THRESHOLD = getParam('speedThreshold', 1500, 'number', 'RT threshold (ms) above which speed-block trials get "Too Slow" feedback');
 const FEEDBACK_DURATION = 1000;
-const INSTRUCTION_DURATION = 1000;
 
 const NBLOCKS = getParam('nblocks', 4, 'number', 'Number of main experiment blocks (must be even)');
-const NTRIALS_PER_BLOCK = getParam('trialsPerBlock', 30, 'number', 'Trials per block (must be a multiple of 6)');
+const NTRIALS_PER_BLOCK = getParam('trialsPerBlock', 60, 'number', 'Trials per block (must be a multiple of 6)');
 
 const NPRACTICE1 = getParam('npractice1', 20, 'number', 'Trials per practice 1 batch (must be even)');
 const NPRACTICE2 = getParam('npractice2', 18, 'number', 'Trials in practice 2 (must be a multiple of 6)');
@@ -39,18 +41,14 @@ type Condition = 'speed' | 'accuracy';
 
 const commonRdkProps: Partial<RDKProps> = {
   validKeys: [KEY_LEFT, KEY_RIGHT],
-  responseEndsTrial: true,
-  fixationTime: 500,
   dotCount: NDOTS,
   speed: DOTSPEED,
   dotRadius: 3,
-  dotColor: 'white',
   dotLifetime: DOTLIFETIME,
   apertureShape: 'circle',
   apertureWidth: 500,
   apertureHeight: 500,
   noiseMovement: NOISE_MOVEMENT,
-  reinsertMode: 'opposite',
   showFixation: true,
   showBorder: true,
   borderColor: 'white',
@@ -58,32 +56,45 @@ const commonRdkProps: Partial<RDKProps> = {
   responseHint: `Press ${keyLabel(KEY_LEFT)} or ${keyLabel(KEY_RIGHT)} to respond`,
 };
 
-// Universal RDK timeout feedback (all conditions + practice)
-const TIMEOUT_FEEDBACK = {
-  onTimeout: { content: 'Too slow. Please respond faster.', duration: FEEDBACK_DURATION },
-} as const;
-
 const CONDITION_CONFIG = {
   speed: {
-    instruction: { content: 'Make a Fast Decision', duration: INSTRUCTION_DURATION },
+    heading: 'Make a Fast Decision',
+    bannerLabel: 'Speed Block',
+    description: (
+      <>
+        <span className='font-bold'>Speed block:</span> Respond as quickly as possible while still
+        trying to judge the dot motion direction accurately. You have 1.5 seconds to respond. You'll
+        receive feedback if you respond too slowly.
+      </>
+    ),
   },
   accuracy: {
-    instruction: { content: 'Make an Accurate Decision', duration: INSTRUCTION_DURATION },
+    heading: 'Make an Accurate Decision',
+    bannerLabel: 'Accuracy Block',
+    description: (
+      <>
+        <span className='font-bold'>Accuracy block:</span> Prioritize making the correct decision
+        about dot motion direction. You'll receive feedback only when your response is incorrect.
+      </>
+    ),
   },
 } as const;
 
 const INCORRECT_MESSAGE = { content: 'Direction decision: \nIncorrect', duration: FEEDBACK_DURATION } as const;
+const TOO_SLOW_MESSAGE = { content: 'Too Slow', duration: FEEDBACK_DURATION } as const;
 
 // --- Simulators ---
 
 const CONDITION_PARAMS: Record<string, { boundary: number; noise: number; confidenceBias: number }> = {
-  speed: { boundary: 0.3, noise: 0.025, confidenceBias: -10 },
-  accuracy: { boundary: 1.2, noise: 0.015, confidenceBias: 10 },
+  // Tuned using agentic loop, let's see if we want to replace this at some point
+  speed: { boundary: 0.45, noise: 0.025, confidenceBias: -10 },
+  accuracy: { boundary: 0.8, noise: 0.018, confidenceBias: 10 },
 };
 const DEFAULT_PARAMS = { boundary: 0.6, noise: 0.02, confidenceBias: 0 };
 
 const rdkRespond = (trialProps: any, participant: any) => {
   const params = CONDITION_PARAMS[trialProps.condition] ?? DEFAULT_PARAMS;
+  const DDM_TIME_LIMIT = 8000;
 
   const ddm = simulateDDMTrial({
     driftRate: { type: 'normal', mean: 0.008 * (trialProps.coherence ?? 0.5), sd: 0.0015 },
@@ -92,16 +103,23 @@ const rdkRespond = (trialProps: any, participant: any) => {
     noiseLevel: params.noise,
     sensoryDelay: { type: 'uniform', min: 150, max: 250 },
     motorDelay: { type: 'uniform', min: 130, max: 210 },
-    timeLimit: trialProps.duration > 0 ? trialProps.duration : 10000,
-    stimOffset: trialProps.stimulusDuration ?? trialProps.duration ?? 2000,
+    timeLimit: DDM_TIME_LIMIT,
+    stimOffset: DDM_TIME_LIMIT,
     postStimStrategy: { type: 'continue', residualDrift: 0.3, noiseMultiplier: 1.5 },
   });
-  const key = mapDDMChoice(ddm.choice, trialProps.validKeys, trialProps.correctResponse);
-  const rt = ddm.rt ?? Infinity;
 
-  // Map 1/RT -> confidence in [50, 100]
+  // If no boundary was crossed within DDM_TIME_LIMIT, model a guess at the deadline
+  // (real participants always end the trial with a response since the live experiment has no timeout).
+  let key = mapDDMChoice(ddm.choice, trialProps.validKeys, trialProps.correctResponse);
+  let rt = ddm.rt ?? DDM_TIME_LIMIT;
+  if (key == null) {
+    key = trialProps.validKeys[Math.floor(uniform(0, 2))];
+    rt = DDM_TIME_LIMIT;
+  }
+
+  // Map 1/RT -> normalized [0, 1] for confidence
   const rtFast = 300;
-  const rtSlow = (trialProps.stimulusDuration ?? trialProps.duration ?? 5000) + 500;
+  const rtSlow = 5500;
   const speed = 1 / rt;
   const normalized = (speed - 1 / rtSlow) / (1 / rtFast - 1 / rtSlow);
   const clamped = Math.max(0, Math.min(1, normalized));
@@ -111,7 +129,7 @@ const rdkRespond = (trialProps: any, participant: any) => {
   );
 
   return {
-    value: { rt: key ? rt : null, response: key },
+    value: { rt, response: key },
     participantState: { ...participant, lastConf },
   };
 };
@@ -145,29 +163,52 @@ function generateTrial(
       metadata: meta,
       props: {
         ...commonRdkProps,
-        duration: RDK_TIMEOUT,
+        duration: MAIN_RDK_DURATION,
         coherence: trial.coherence,
         direction: trial.direction,
         correctResponse: trial.correctResponse,
         condition: trial.condition,
-        feedback: TIMEOUT_FEEDBACK,
       } as RDKProps,
       simulators: { respond: rdkRespond },
     },
+    // Speed-only: "Too Slow" shown immediately after decision (before confidence rating)
     {
       type: 'IF_BLOCK',
-      cond: (data: any[]) => data[data.length - 1]?.responseData?.rt !== null,
+      cond: (data: any[]) => {
+        if (trial.condition !== 'speed') return false;
+        const prev = data[data.length - 1]?.responseData;
+        return prev?.rt != null && prev.rt > SPEED_RT_THRESHOLD;
+      },
+      timeline: [
+        {
+          name: `${prefix}_too_slow_${index}`,
+          type: 'Text',
+          props: {
+            centered: true,
+            containerClass: DARK_BG_PLAIN_CLASS,
+            duration: TOO_SLOW_MESSAGE.duration,
+            content: (
+              <h2 className='text-3xl font-black text-center text-white whitespace-pre-line'>
+                {TOO_SLOW_MESSAGE.content}
+              </h2>
+            ),
+          },
+        },
+      ],
+    },
+    {
+      type: 'IF_BLOCK',
+      cond: (data: any[]) => selectPrevTrialData(data, 'RandomDotKinematogram')?.responseData?.rt !== null,
       timeline: [
         {
           name: `${prefix}_conf_${index}`,
           type: 'ConfidenceRating',
           metadata: meta,
           props: (data: any[]) => {
-            const isCorrect = selectPrevTrialData(data, 'RandomDotKinematogram')?.responseData?.correct ?? true;
-            return {
-              timeout: CONFIDENCE_TIMEOUT,
-              postMessage: trial.condition && !isCorrect ? INCORRECT_MESSAGE : undefined,
-            };
+            const prev = selectPrevTrialData(data, 'RandomDotKinematogram')?.responseData;
+            const postMessage =
+              trial.condition === 'accuracy' && prev && !prev.correct ? INCORRECT_MESSAGE : undefined;
+            return { timeout: CONFIDENCE_TIMEOUT, postMessage };
           },
           simulators: { pickConfidence },
         },
@@ -185,7 +226,7 @@ const practice1Timeline = Array.from({ length: NPRACTICE1 }, (_, i) => ({
     const goLeft = Math.random() < 0.5;
     return {
       ...commonRdkProps,
-      duration: RDK_TIMEOUT,
+      duration: PRACTICE_RDK_TIMEOUT,
       coherence: PRACTICE1_COHERENCE,
       direction: goLeft ? 270 : 90,
       correctResponse: goLeft ? KEY_LEFT : KEY_RIGHT,
@@ -209,58 +250,68 @@ const blockOrder: Condition[] = Array.from({ length: NBLOCKS }, (_, i) =>
   (i % 2 === 0) === startWithSpeed ? 'speed' : 'accuracy',
 );
 
-const mainTimeline = blockOrder.flatMap((condition, blockIndex) => [
-  // Break screen between blocks (skip before the first block)
-  ...(blockIndex > 0
-    ? [
-        {
-          name: `block${blockIndex}_break`,
-          type: 'Text',
-          props: {
-            centered: true,
-            allowedKeys: [' ', 'Enter'],
-            buttonText: '',
-            content: (
-              <div className='flex flex-col gap-5 leading-relaxed'>
-                <p>Take a short break.</p>
-                <p>
-                  Place your fingers on{' '}
-                  <span className='inline-flex items-center justify-center px-1.5 py-0.5 mx-0.5 bg-white border border-black rounded text-black font-bold text-sm min-w-[1.5rem]'>
-                    {keyLabel(KEY_LEFT)}
-                  </span>{' '}
-                  and{' '}
-                  <span className='inline-flex items-center justify-center px-1.5 py-0.5 mx-0.5 bg-white border border-black rounded text-black font-bold text-sm min-w-[1.5rem]'>
-                    {keyLabel(KEY_RIGHT)}
-                  </span>{' '}
-                  and press Space to continue.
-                </p>
-              </div>
-            ),
+const mainTimeline = blockOrder.flatMap((condition, blockIndex) => {
+  const cfg = CONDITION_CONFIG[condition];
+  return [
+    // Clear banner before any break, so the break screen is unmarked
+    { type: 'UPDATE_STORE', fun: () => { setBlockBanner(null); return {}; } },
+    // Break screen between blocks (skip before the first block)
+    ...(blockIndex > 0
+      ? [
+          {
+            name: `block${blockIndex}_break`,
+            type: 'Text',
+            props: {
+              centered: true,
+              allowedKeys: [' ', 'Enter'],
+              buttonText: '',
+              content: (
+                <div className='flex flex-col gap-5 leading-relaxed'>
+                  <p>Take a short break.</p>
+                  <p>
+                    Place your fingers on{' '}
+                    <span className='inline-flex items-center justify-center px-1.5 py-0.5 mx-0.5 bg-white border border-black rounded text-black font-bold text-sm min-w-[1.5rem]'>
+                      {keyLabel(KEY_LEFT)}
+                    </span>{' '}
+                    and{' '}
+                    <span className='inline-flex items-center justify-center px-1.5 py-0.5 mx-0.5 bg-white border border-black rounded text-black font-bold text-sm min-w-[1.5rem]'>
+                      {keyLabel(KEY_RIGHT)}
+                    </span>{' '}
+                    and press Space to continue.
+                  </p>
+                </div>
+              ),
+            },
           },
-        },
-      ]
-    : []),
-  // Block instruction (timed, 1000ms)
-  {
-    name: `block${blockIndex}_instruction`,
-    type: 'Text',
-    props: {
-      centered: true,
-      containerClass: DARK_BG_PLAIN_CLASS,
-      duration: CONDITION_CONFIG[condition].instruction.duration,
-      content: (
-        <h2 className='text-3xl font-bold'>
-          {CONDITION_CONFIG[condition].instruction.content}
-        </h2>
-      ),
+        ]
+      : []),
+    // Set persistent banner for the upcoming block
+    { type: 'UPDATE_STORE', fun: () => { setBlockBanner(cfg.bannerLabel); return {}; } },
+    // Block instruction (manual advance with space/enter)
+    {
+      name: `block${blockIndex}_instruction`,
+      type: 'Text',
+      props: {
+        centered: true,
+        containerClass: DARK_BG_PLAIN_CLASS,
+        allowedKeys: [' ', 'Enter'],
+        buttonText: '',
+        content: (
+          <div className='flex flex-col items-center gap-8 max-w-xl'>
+            <h2 className='text-3xl font-bold text-center'>{cfg.heading}</h2>
+            <p className='leading-relaxed text-left'>{cfg.description}</p>
+            <p className='text-xl text-gray-300'>Press Space to begin the block.</p>
+          </div>
+        ),
+      },
     },
-  },
-  ...Array.from({ length: Math.ceil(NTRIALS_PER_BLOCK / trialTypes.length) })
-    .flatMap(() => [...trialTypes])
-    .shuffle()
-    .slice(0, NTRIALS_PER_BLOCK)
-    .flatMap((trial, i) => generateTrial({ ...trial, condition }, `block${blockIndex}`, i, blockIndex)),
-]);
+    ...Array.from({ length: Math.ceil(NTRIALS_PER_BLOCK / trialTypes.length) })
+      .flatMap(() => [...trialTypes])
+      .shuffle()
+      .slice(0, NTRIALS_PER_BLOCK)
+      .flatMap((trial, i) => generateTrial({ ...trial, condition }, `block${blockIndex}`, i, blockIndex)),
+  ];
+});
 
 export const experiment = [
   {
@@ -427,6 +478,8 @@ export const experiment = [
 
   ...mainTimeline,
 
+  { type: 'UPDATE_STORE', fun: () => { setBlockBanner(null); return {}; } },
+
   {
     name: 'upload',
     type: 'Upload',
@@ -466,5 +519,5 @@ export default function Experiment() {
 
 export const simulationConfig = {
   seed: 42,
-  participants: Array.from({ length: 200 }, (_, i) => ({ id: i })),
+  participants: Array.from({ length: 100 }, (_, i) => ({ id: i })),
 };
