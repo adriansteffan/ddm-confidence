@@ -3,8 +3,8 @@ import { motion } from 'motion/react';
 import { getParam, useTutorialSlide, RDKCanvas, NoiseMovement } from '@adriansteffan/reactive';
 import { PickingBar } from './ConfidenceRating';
 
-export const NDOTS = getParam('ndots', 200, 'number', 'Number of dots to display');
-export const DOTLIFETIME = getParam('dotlifetime', 100, 'number', 'Dot lifetime in milliseconds');
+export const NDOTS = getParam('ndots', 150, 'number', 'Number of dots to display');
+export const DOTLIFETIME = getParam('dotlifetime', 75, 'number', 'Dot lifetime in milliseconds');
 export const DOTSPEED = getParam('dotspeed', 120, 'number', 'Dot speed in pixels per second');
 export const NOISE_MOVEMENT = getParam(
   'noiseMovement',
